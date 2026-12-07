@@ -1,23 +1,26 @@
 'use client'
 // src/app/visitas/nova/page.tsx
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, use } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
-import { Toaster, toast } from 'sonner'
+import { toast } from 'sonner'
+import { carregarEmpresa } from '@/lib/empresa'
+import { hojeISO } from '@/lib/format'
 
 type Cliente = { id: string; nome: string; documento: string }
 
-export default function NovaVisitaPage() {
+export default function NovaVisitaPage({ searchParams }: { searchParams: Promise<{ cliente?: string }> }) {
+  const { cliente: clienteParam } = use(searchParams)
   const router = useRouter()
   
   // ─── ESTADOS DA VISITA ───
   const [salvandoVisita, setSalvandoVisita] = useState(false)
   const [formVisita, setFormVisita] = useState({
-    tecnico_nome: 'Jefferson Slengman',
+    tecnico_nome: '',
     tecnico_crea: '',
-    data_agendada: new Date().toISOString().split('T')[0],
+    data_agendada: hojeISO(),
     modalidade: 'planejada',
   })
 
@@ -45,11 +48,24 @@ export default function NovaVisitaPage() {
   // ─── CARREGAR CLIENTES INICIALMENTE ───
   useEffect(() => {
     async function buscarClientes() {
-      const { data } = await supabase.from('clientes').select('id, nome, documento').order('nome')
-      if (data) setClientes(data)
+      const { data } = await supabase.from('clientes').select('id, nome, documento').or('ativo.is.null,ativo.eq.true').order('nome')
+      if (data) {
+        setClientes(data)
+        // Veio da ficha do cliente (?cliente=): já deixa selecionado
+        const pre = clienteParam && data.find(c => c.id === clienteParam)
+        if (pre) setClienteSelecionado(pre)
+      }
     }
     buscarClientes()
-  }, [])
+    // Técnico padrão vem das Configurações
+    carregarEmpresa().then(({ empresa }) =>
+      setFormVisita(prev => ({
+        ...prev,
+        tecnico_nome: prev.tecnico_nome || empresa.responsavel_nome,
+        tecnico_crea: prev.tecnico_crea || empresa.responsavel_registro,
+      }))
+    )
+  }, [clienteParam])
 
   // ─── FILTRO DA BUSCA ───
   const clientesFiltrados = clientes.filter(c => 
@@ -123,7 +139,7 @@ export default function NovaVisitaPage() {
 
     setSalvandoVisita(true)
     try {
-      const { error } = await supabase
+      const { data: novaVisita, error } = await supabase
         .from('visitas')
         .insert([{
           cliente_id: clienteSelecionado.id,
@@ -133,11 +149,13 @@ export default function NovaVisitaPage() {
           modalidade: formVisita.modalidade,
           status: 'agendada'
         }])
+        .select('id')
+        .single()
 
       if (error) throw error
 
       toast.success('Visita agendada com sucesso!')
-      setTimeout(() => router.push('/dashboard'), 1500)
+      router.push(`/visitas/${novaVisita.id}`)
     } catch (error: any) {
       toast.error('Erro ao agendar visita.')
     } finally {
@@ -147,12 +165,11 @@ export default function NovaVisitaPage() {
 
   return (
     <div className="min-h-screen bg-gray-50">
-      <Toaster position="top-right" richColors />
 
       <header className="bg-white border-b border-gray-200 sticky top-0 z-10">
         <div className="max-w-5xl mx-auto px-4 h-14 flex items-center justify-between">
           <span className="text-base font-semibold text-gray-900">LaudoTech</span>
-          <Link href="/dashboard" className="text-sm text-gray-500 hover:text-gray-900">Cancelar</Link>
+          <Link href="/visitas" className="text-sm text-gray-500 hover:text-gray-900">Cancelar</Link>
         </div>
       </header>
 

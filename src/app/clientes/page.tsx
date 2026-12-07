@@ -4,7 +4,8 @@
 import { useState, useEffect } from 'react'
 import Link from 'next/link'
 import { supabase } from '@/lib/supabase'
-import { toast, Toaster } from 'sonner'
+import { toast } from 'sonner'
+import AppHeader from '@/components/AppHeader'
 
 export default function ClientesListPage() {
     const [clientes, setClientes] = useState<any[]>([])
@@ -39,24 +40,7 @@ export default function ClientesListPage() {
 
     return (
         <div className="min-h-screen bg-gray-50 pb-20">
-            <Toaster position="top-right" richColors />
-
-            {/* ── Navbar ── */}
-            <header className="bg-white border-b border-gray-200 sticky top-0 z-10">
-                <div className="max-w-5xl mx-auto px-4 h-14 flex items-center justify-between">
-                    <div className="flex items-center gap-6">
-                        <span className="text-base font-semibold text-gray-900">LaudoTech</span>
-                        <nav className="hidden md:flex items-center gap-1">
-                            {['Dashboard', 'Visitas', 'Laudos', 'Clientes'].map(item => (
-                                <Link key={item} href={`/${item.toLowerCase()}`} className={`px-3 py-1.5 rounded-lg text-sm transition ${item === 'Clientes' ? 'bg-gray-100 text-gray-900 font-medium' : 'text-gray-500 hover:text-gray-900 hover:bg-gray-50'}`}>
-                                    {item}
-                                </Link>
-                            ))}
-                        </nav>
-                    </div>
-                    <Link href="/clientes/novo" className="bg-gray-900 text-white text-sm px-4 py-1.5 rounded-lg hover:bg-gray-800 transition font-medium">+ Novo Cliente</Link>
-                </div>
-            </header>
+            <AppHeader acao={<Link href="/clientes/novo" className="bg-gray-900 text-white text-sm px-4 py-1.5 rounded-lg hover:bg-gray-800 transition font-medium">+ Novo Cliente</Link>} />
 
             <main className="max-w-5xl mx-auto px-4 py-8 space-y-6">
                 <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
@@ -100,7 +84,7 @@ export default function ClientesListPage() {
                                             {/* Nome + Tag de Status */}
                                             <div className="flex items-center gap-2">
                                                 <h3 className={`text-sm font-semibold truncate ${isAtivo ? 'text-gray-900' : 'text-gray-500 line-through decoration-gray-300'}`}>
-                                                    {cliente.nome}
+                                                    <Link href={`/clientes/${cliente.id}`} className="hover:underline">{cliente.nome}</Link>
                                                 </h3>
                                                 {isAtivo ? (
                                                     <span className="bg-green-50 text-green-700 border border-green-200 text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider">
@@ -127,6 +111,9 @@ export default function ClientesListPage() {
                                                     WhatsApp
                                                 </a>
                                             )}
+                                            <Link href={`/clientes/${cliente.id}`} className="text-xs font-medium text-white bg-gray-900 hover:bg-gray-800 px-3 py-1.5 rounded-lg transition">
+                                                Ficha
+                                            </Link>
                                             <Link
                                                 href={`/clientes/${cliente.id}/editar`}
                                                 className="text-xs font-medium text-gray-600 bg-white border border-gray-200 hover:border-gray-400 px-3 py-1.5 rounded-lg transition shadow-sm"

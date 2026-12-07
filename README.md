@@ -1,36 +1,46 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# LaudoTech
 
-## Getting Started
+Sistema da empresa para o ciclo completo de um atendimento técnico:
 
-First, run the development server:
+**Cliente → Orçamento → Proposta (o cliente aprova pelo link) → Visita/OS → Laudo com IA → Cobrança**
+
+| Módulo | O que faz |
+|---|---|
+| **Clientes** | Cadastro PF/PJ com busca de CEP (ViaCEP), WhatsApp direto |
+| **Orçamentos** | Mão de obra, materiais, adicionais de risco (NR-35 etc.), desconto. A IA redige o escopo e avalia o preço |
+| **Proposta** | Link público `/proposta/[id]`: o cliente vê, aprova com aceite eletrônico ou recusa. O status atualiza sozinho |
+| **Visitas (OS)** | Prancheta de campo: cronômetro, checklist OK/Atenção/Falha, fotos comprimidas, salvamento automático. A IA redige o parecer técnico |
+| **Laudos** | Laudo A4 pronto para imprimir/PDF. O modo RAT inclui valores, PIX e controle de pagamento |
+| **Dashboard** | Agenda do dia, faturado no mês, a receber, gráfico de 6 meses, propostas pendentes |
+| **Configurações** (⚙️) | Dados da empresa, responsável técnico, PIX, validade e garantia usados nos documentos |
+
+## Rodando localmente
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm install
+cp .env.example .env.local   # preencha as chaves
+npm run dev                  # http://localhost:3000
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+### Banco de dados (uma vez só)
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+No Supabase, abra **SQL Editor**, cole o conteúdo de
+[`supabase/migrations/20261207000000_fluxo_completo.sql`](supabase/migrations/20261207000000_fluxo_completo.sql) e rode.
+Ele cria a tabela `configuracoes`, as colunas de cobrança da visita e as funções da proposta pública.
+O script é idempotente, então pode rodar de novo sem problema.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Os usuários do sistema são criados em **Authentication → Users** no Supabase.
 
-## Learn More
+## Stack
 
-To learn more about Next.js, take a look at the following resources:
+Next.js 16 (App Router; o antigo `middleware.ts` agora se chama `proxy.ts`) · React 19 · Tailwind 4 · Supabase (Postgres + Auth) · Google Gemini 2.5 Flash · Sonner
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Testes
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+```bash
+npm test            # roda todos uma vez
+npm run test:watch  # fica rodando enquanto você edita
+```
 
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Os testes ficam em `tests/` e usam **Vitest + Testing Library**. O Supabase e o Gemini são mockados
+(`tests/mocks/supabase.ts`, `tests/mocks/dados.ts`): não precisam de banco, internet nem chave de IA.
