@@ -1,393 +1,270 @@
 'use client'
-// src/app/visitas/[id]/laudo/page.tsx
+// src/app/laudos/[id]/page.tsx
+// Laudo de uma vistoria: dados formais (tipo, objetivo, normas, ART, próxima inspeção),
+// entrega ao cliente (link/WhatsApp), cobrança (modo RAT) e a folha A4 para impressão.
 
 import { useState, useEffect, use } from 'react'
-import Image from 'next/image'
 import Link from 'next/link'
+import { toast } from 'sonner'
 import { supabase } from '@/lib/supabase'
-import { Toaster, toast } from 'sonner'
+import { useEmpresa } from '@/lib/empresa'
+import { formatarData, formatarMoeda, hojeISO } from '@/lib/format'
+import { MODELOS_LAUDO, metaCompleta, modeloPorId, numeroLaudo, somarMeses, type LaudoMeta } from '@/lib/laudo'
+import LaudoDocumento, { type VisitaLaudo } from '@/components/laudo/LaudoDocumento'
 
-// ── Tipos ──────────────────────────────────────────────────────────────────
-interface Cliente {
-  nome: string
-  documento?: string
-  endereco?: string
-}
+type StatusPagamento = 'pendente' | 'pago' | 'isento'
+type Visita = VisitaLaudo & { cliente_id: string; clientes?: (VisitaLaudo['clientes'] & { telefone?: string; contato_nome?: string }) | null }
 
-interface ItemVistoria {
-  id?: string | number
-  titulo: string
-  status: 'ok' | 'alerta' | 'falha' | null
-  obs?: string
-  fotos?: string[]
-}
+const input = 'w-full bg-gray-50 border border-gray-300 rounded-lg px-3 py-2 text-sm outline-none focus:border-blue-500 focus:bg-white transition'
+const label = 'block text-xs font-semibold text-gray-600 mb-1'
+const botao = 'bg-white border border-gray-300 text-gray-700 px-3 py-2 rounded-lg text-sm font-semibold hover:bg-gray-50 transition'
 
-interface Visita {
-  id: number
-  data_agendada?: string
-  iniciado_em?: string
-  finalizado_em?: string
-  tecnico_nome: string
-  tecnico_crea?: string
-  dados_vistoria?: {
-    itens?: ItemVistoria[]
-    resumo?: string
-  }
-  clientes?: Cliente
-}
-
-// ── Componente ─────────────────────────────────────────────────────────────
-export default function LaudoImpressaoPage({ params }: { params: Promise<{ id: string }> }) {
+export default function LaudoPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params)
+  const empresa = useEmpresa()
   const [carregando, setCarregando] = useState(true)
   const [visita, setVisita] = useState<Visita | null>(null)
 
-  // ─── CONFIGURAÇÕES DE IMPRESSÃO (O Segredo do RAT) ───
-  const [mostrarFinanceiro, setMostrarFinanceiro] = useState(false)
+  // Dados formais do laudo (rascunho local até salvar)
+  const [meta, setMeta] = useState<LaudoMeta>({})
+  const [metaAlterada, setMetaAlterada] = useState(false)
+  const [painelDados, setPainelDados] = useState(false)
+
+  // Cobrança
   const [valorServico, setValorServico] = useState('')
   const [valorMaterial, setValorMaterial] = useState('')
-  const [chavePix, setChavePix] = useState('CNPJ: 00.000.000/0001-00')
-  const [condicaoPgto, setCondicaoPgto] = useState('À vista na conclusão do serviço')
+  const [pagamento, setPagamento] = useState<StatusPagamento>('pendente')
+  const [chavePix, setChavePix] = useState<string | null>(null)
+  const [condicao, setCondicao] = useState<string | null>(null)
+  const [salvando, setSalvando] = useState(false)
 
   useEffect(() => {
-    async function carregarDados() {
-      try {
-        const { data, error } = await supabase
-          .from('visitas')
-          .select(`*, clientes (*)`)
-          .eq('id', id)
-          .single()
-
-        if (error) throw error
-        setVisita(data as Visita)
-      } catch {
-        toast.error('Erro ao carregar os dados para o laudo.')
-      } finally {
-        setCarregando(false)
+    async function carregar() {
+      const { data, error } = await supabase.from('visitas').select('*, clientes(*)').eq('id', id).single()
+      if (error || !data) {
+        toast.error('Erro ao carregar o laudo.')
+      } else {
+        const v = data as Visita
+        setVisita(v)
+        const m = v.dados_vistoria?.laudo || {}
+        setMeta(m)
+        setPainelDados(!m.tipo) // laudo ainda sem tipo: abre o painel para preencher
+        setValorServico(Number(v.valor_servico) > 0 ? String(v.valor_servico) : '')
+        setValorMaterial(Number(v.valor_material) > 0 ? String(v.valor_material) : '')
+        setPagamento(v.pagamento_status || 'pendente')
       }
+      setCarregando(false)
     }
-    carregarDados()
+    carregar()
   }, [id])
 
-  const formatarData = (iso?: string) =>
-    iso ? new Date(iso).toLocaleDateString('pt-BR') : '-'
+  if (carregando) return <div className="min-h-screen flex items-center justify-center text-gray-500">Gerando documento...</div>
+  if (!visita) return <div className="p-10 text-center">Laudo não encontrado. <Link href="/laudos" className="underline">Voltar</Link></div>
 
-  const formatarHora = (iso?: string) =>
-    iso
-      ? new Date(iso).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
-      : '-'
+  const v = visita
+  const completa = metaCompleta(meta)
+  const servico = parseFloat(valorServico) || 0
+  const material = parseFloat(valorMaterial) || 0
+  const pix = chavePix ?? empresa.chave_pix
+  const cond = condicao ?? empresa.condicao_pagamento
+  const concluida = v.status === 'concluida'
 
-  // FIX: usar parseFloat em vez de .replace(',', '.') em campo type="number"
-  const calcularTotal = () => {
-    const servico = parseFloat(valorServico) || 0
-    const material = parseFloat(valorMaterial) || 0
-    return (servico + material).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
+  const editarMeta = (parcial: Partial<LaudoMeta>) => { setMeta(m => ({ ...m, ...parcial })); setMetaAlterada(true) }
+
+  function trocarTipo(tipo: string) {
+    const modelo = modeloPorId(tipo)
+    // Ao trocar o tipo, os textos voltam ao padrão do novo modelo (mantém ART e valores)
+    setMeta(m => ({
+      tipo, art: m.art, incluirValores: m.incluirValores,
+      proximaInspecao: modelo?.periodicidadeMeses ? somarMeses(v.finalizado_em || hojeISO(), modelo.periodicidadeMeses) : m.proximaInspecao,
+    }))
+    setMetaAlterada(true)
   }
 
-  const renderStatus = (status: ItemVistoria['status']) => {
-    if (status === 'ok')
-      return <span className="text-green-600 font-bold uppercase text-xs">✅ Conforme</span>
-    if (status === 'alerta')
-      return <span className="text-amber-600 font-bold uppercase text-xs">⚠️ Atenção</span>
-    if (status === 'falha')
-      return <span className="text-red-600 font-bold uppercase text-xs">❌ Falha / Trocado</span>
-    return <span className="text-gray-400 font-bold uppercase text-xs">- Não Avaliado -</span>
+  async function salvarVisita(campos: Record<string, unknown>, novaMeta: LaudoMeta, msg: string) {
+    setSalvando(true)
+    const dados_vistoria = { ...(v.dados_vistoria || {}), laudo: novaMeta }
+    const { error } = await supabase.from('visitas').update({ ...campos, dados_vistoria }).eq('id', v.id)
+    setSalvando(false)
+    if (error) { toast.error('Não foi possível salvar. A migration do banco já foi aplicada?'); return false }
+    setVisita({ ...v, ...campos, dados_vistoria } as Visita)
+    setMeta(novaMeta)
+    setMetaAlterada(false)
+    toast.success(msg)
+    return true
   }
 
-  if (carregando)
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50">
-        Gerando documento...
-      </div>
-    )
+  const salvarDados = () => salvarVisita({}, { ...meta, tipo: completa.tipo }, 'Dados do laudo salvos.')
 
-  if (!visita)
-    return <div className="p-10 text-center">Dados não encontrados.</div>
+  async function salvarCobranca(novoStatus: StatusPagamento = pagamento, incluir = meta.incluirValores ?? false) {
+    const ok = await salvarVisita({
+      valor_servico: servico,
+      valor_material: material,
+      pagamento_status: novoStatus,
+      pago_em: novoStatus === 'pago' ? (v.pago_em || hojeISO()) : null,
+    }, { ...meta, incluirValores: incluir }, novoStatus === 'pago' && pagamento !== 'pago' ? 'Pagamento registrado! 💰' : 'Cobrança salva.')
+    if (ok) setPagamento(novoStatus)
+  }
 
-  const itens: ItemVistoria[] = visita.dados_vistoria?.itens || []
-  const resumo: string = visita.dados_vistoria?.resumo || ''
+  // ─── Entrega ao cliente ───
+  const link = () => `${window.location.origin}/l/${v.id}`
+  async function copiarLink() {
+    if (metaAlterada) await salvarDados()
+    await navigator.clipboard.writeText(link())
+    toast.success('Link do laudo copiado!')
+  }
+  async function enviarWhatsApp() {
+    if (metaAlterada) await salvarDados()
+    const tel = (v.clientes?.telefone || '').replace(/\D/g, '')
+    const saudacao = v.clientes?.contato_nome ? `Olá, ${v.clientes.contato_nome}!` : 'Olá!'
+    const msg = `${saudacao} Segue o ${completa.titulo.toLowerCase()} ${numeroLaudo(v)} da ${empresa.nome_empresa}.\n\nVocê pode visualizar e baixar em PDF por aqui:\n${link()}`
+    window.open(`https://wa.me/${tel ? '55' + tel : ''}?text=${encodeURIComponent(msg)}`, '_blank')
+  }
 
   return (
-    <div className="min-h-screen bg-gray-200 py-8 print:py-0 print:bg-white font-sans text-gray-900">
-      <Toaster />
+    <div className="min-h-screen bg-gray-200 py-6 print:py-0 print:bg-white text-gray-900">
 
-      {/* ── PAINEL DE CONFIGURAÇÕES (Invisível no PDF) ── */}
-      <div className="max-w-[21cm] mx-auto mb-6 print:hidden">
+      {/* ── PAINEL (não sai na impressão) ── */}
+      <div className="max-w-[21cm] mx-auto mb-6 px-4 md:px-0 print:hidden space-y-4">
+        <div className="flex flex-wrap justify-between items-center gap-2">
+          <Link href="/laudos" className={botao}>← Laudos</Link>
+          <div className="flex flex-wrap gap-2">
+            <Link href={`/clientes/${v.cliente_id}`} className={botao}>🏢 Ficha do cliente</Link>
+            <Link href={`/visitas/${v.id}`} className={botao}>Prancheta</Link>
+            <button onClick={() => window.print()} className="bg-gray-900 text-white px-4 py-2 rounded-lg text-sm font-bold hover:bg-gray-800 transition">🖨️ Imprimir / PDF</button>
+          </div>
+        </div>
 
-        <div className="bg-white rounded-xl shadow-sm border border-gray-300 p-5 mb-4">
-          <div className="flex items-center justify-between mb-4 border-b border-gray-100 pb-4">
+        {!concluida && (
+          <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl p-3 text-sm">
+            Esta vistoria ainda não foi finalizada. O número oficial do laudo é gerado ao finalizar, e só então ele pode ser enviado ao cliente.
+          </div>
+        )}
+
+        {/* Dados do laudo */}
+        <div className="bg-white rounded-xl shadow-sm border border-gray-300">
+          <button onClick={() => setPainelDados(p => !p)} className="w-full p-5 flex items-center justify-between text-left">
             <div>
-              <h2 className="font-bold text-gray-900">Configurações do Documento</h2>
-              <p className="text-xs text-gray-500">Escolha o que vai aparecer na folha na hora de imprimir.</p>
+              <h2 className="font-bold text-gray-900">Dados do laudo {metaAlterada && <span className="text-xs font-semibold text-amber-600 ml-2">● não salvo</span>}</h2>
+              <p className="text-xs text-gray-500">{numeroLaudo(v)} · {modeloPorId(completa.tipo)?.label}{completa.art ? ` · ART ${completa.art}` : ''}{completa.proximaInspecao ? ` · próxima inspeção ${formatarData(completa.proximaInspecao)}` : ''}</p>
+            </div>
+            <span className={`text-gray-400 transition-transform ${painelDados ? 'rotate-180' : ''}`}>▼</span>
+          </button>
+
+          {painelDados && (
+            <div className="px-5 pb-5 space-y-4 border-t border-gray-100 pt-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className={label}>Tipo de laudo</label>
+                  <select value={completa.tipo} onChange={e => trocarTipo(e.target.value)} className={input}>
+                    {MODELOS_LAUDO.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label className={label}>Título no documento</label>
+                  <input value={meta.titulo ?? ''} placeholder={modeloPorId(completa.tipo)?.titulo} onChange={e => editarMeta({ titulo: e.target.value })} className={input} />
+                </div>
+              </div>
+              <div>
+                <label className={label}>Objetivo</label>
+                <textarea rows={3} value={completa.objetivo} onChange={e => editarMeta({ objetivo: e.target.value })} className={`${input} resize-y`} />
+              </div>
+              <div>
+                <label className={label}>Metodologia</label>
+                <textarea rows={2} value={completa.metodologia} onChange={e => editarMeta({ metodologia: e.target.value })} className={`${input} resize-y`} />
+              </div>
+              <div>
+                <label className={label}>Normas de referência (uma por linha)</label>
+                <textarea rows={3} value={completa.normas.join('\n')} onChange={e => editarMeta({ normas: e.target.value.split('\n') })} className={`${input} resize-y font-mono text-xs`} />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className={label}>Nº da ART (opcional)</label>
+                  <input value={meta.art ?? ''} onChange={e => editarMeta({ art: e.target.value })} placeholder="Ex: 2620261234567" className={input} />
+                </div>
+                <div>
+                  <label className={label}>Próxima inspeção recomendada</label>
+                  <div className="flex gap-2">
+                    <input type="date" value={completa.proximaInspecao ?? ''} onChange={e => editarMeta({ proximaInspecao: e.target.value || null })} className={input} />
+                    {completa.proximaInspecao && <button type="button" onClick={() => editarMeta({ proximaInspecao: null })} className="text-xs text-gray-400 hover:text-red-500 px-2" title="Sem próxima inspeção">✕</button>}
+                  </div>
+                  <div className="flex gap-1 mt-1.5">
+                    {[6, 12, 24].map(meses => (
+                      <button key={meses} type="button" onClick={() => editarMeta({ proximaInspecao: somarMeses(v.finalizado_em || hojeISO(), meses) })} className="text-[11px] px-2 py-0.5 rounded bg-gray-100 text-gray-600 hover:bg-gray-200">+{meses} meses</button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+              <div className="flex justify-end">
+                <button onClick={salvarDados} disabled={salvando || !metaAlterada} className="bg-gray-900 text-white px-5 py-2 rounded-lg text-sm font-bold hover:bg-gray-800 transition disabled:opacity-40">
+                  {salvando ? 'Salvando...' : '💾 Salvar dados do laudo'}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Entrega */}
+        {concluida && (
+          <div className="bg-white rounded-xl shadow-sm border border-gray-300 p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div>
+              <h2 className="font-bold text-gray-900">Entregar ao cliente</h2>
+              <p className="text-xs text-gray-500">O cliente abre o laudo pelo link, sem login, e pode baixar em PDF. Fica arquivado na ficha dele.</p>
+            </div>
+            <div className="flex gap-2 shrink-0">
+              <a href={`/l/${v.id}`} target="_blank" className={botao}>👁 Ver</a>
+              <button onClick={copiarLink} className={botao}>🔗 Link</button>
+              <button onClick={enviarWhatsApp} className="bg-green-600 text-white px-4 py-2 rounded-lg text-sm font-bold hover:bg-green-700 transition">WhatsApp</button>
+            </div>
+          </div>
+        )}
+
+        {/* Cobrança */}
+        <div className="bg-white rounded-xl shadow-sm border border-gray-300 p-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="font-bold text-gray-900">Cobrança do atendimento</h2>
+              <p className="text-xs text-gray-500">Com valores no documento, ele vira RAT (Relatório de Atendimento) com dados de pagamento.</p>
             </div>
             <label className="flex items-center gap-2 cursor-pointer bg-blue-50 border border-blue-200 px-4 py-2 rounded-lg hover:bg-blue-100 transition">
-              <input
-                type="checkbox"
-                checked={mostrarFinanceiro}
-                onChange={(e) => setMostrarFinanceiro(e.target.checked)}
-                className="w-4 h-4 accent-blue-600 cursor-pointer"
-              />
-              <span className="text-sm font-bold text-blue-900">Transformar em RAT (Mostrar Valores)</span>
+              <input type="checkbox" checked={meta.incluirValores ?? false} onChange={e => { editarMeta({ incluirValores: e.target.checked }) }} className="w-4 h-4 accent-blue-600" />
+              <span className="text-sm font-bold text-blue-900">Mostrar valores no documento</span>
             </label>
           </div>
 
-          {mostrarFinanceiro && (
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-4 animate-in fade-in slide-in-from-top-2">
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1">Mão de Obra (R$)</label>
-                {/* FIX: usar parseFloat — o campo type="number" já usa ponto decimal */}
-                <input
-                  type="number"
-                  value={valorServico}
-                  onChange={e => setValorServico(e.target.value)}
-                  placeholder="Ex: 450.00"
-                  className="w-full bg-gray-50 border border-gray-300 rounded-lg px-3 py-2 text-sm outline-none focus:border-blue-500 transition"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1">Peças/Materiais (R$)</label>
-                <input
-                  type="number"
-                  value={valorMaterial}
-                  onChange={e => setValorMaterial(e.target.value)}
-                  placeholder="Ex: 120.00"
-                  className="w-full bg-gray-50 border border-gray-300 rounded-lg px-3 py-2 text-sm outline-none focus:border-blue-500 transition"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1">Chave PIX</label>
-                <input
-                  type="text"
-                  value={chavePix}
-                  onChange={e => setChavePix(e.target.value)}
-                  className="w-full bg-gray-50 border border-gray-300 rounded-lg px-3 py-2 text-sm outline-none focus:border-blue-500 transition"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1">Condição de Pagto</label>
-                <input
-                  type="text"
-                  value={condicaoPgto}
-                  onChange={e => setCondicaoPgto(e.target.value)}
-                  className="w-full bg-gray-50 border border-gray-300 rounded-lg px-3 py-2 text-sm outline-none focus:border-blue-500 transition"
-                />
+          <div className="mt-4 pt-4 border-t border-gray-100 space-y-4">
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              <div><label className={label}>Mão de obra (R$)</label><input type="number" min={0} step="0.01" value={valorServico} onChange={e => setValorServico(e.target.value)} placeholder="0,00" className={input} /></div>
+              <div><label className={label}>Materiais (R$)</label><input type="number" min={0} step="0.01" value={valorMaterial} onChange={e => setValorMaterial(e.target.value)} placeholder="0,00" className={input} /></div>
+              <div><label className={label}>Chave PIX</label><input value={pix} onChange={e => setChavePix(e.target.value)} placeholder="Configure em ⚙️" className={input} /></div>
+              <div><label className={label}>Condição</label><input value={cond} onChange={e => setCondicao(e.target.value)} className={input} /></div>
+            </div>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <p className="text-sm">
+                Total: <strong>{formatarMoeda(servico + material)}</strong> ·{' '}
+                <span className={pagamento === 'pago' ? 'text-green-700 font-semibold' : 'text-amber-700 font-semibold'}>
+                  {pagamento === 'pago' ? `Pago${v.pago_em ? ' em ' + formatarData(v.pago_em) : ''}` : pagamento === 'isento' ? 'Isento' : 'A receber'}
+                </span>
+              </p>
+              <div className="flex gap-2">
+                <button onClick={() => salvarCobranca()} disabled={salvando} className={botao}>💾 Salvar</button>
+                {pagamento === 'pago' ? (
+                  <button onClick={() => salvarCobranca('pendente')} disabled={salvando} className="text-sm px-3 py-2 rounded-lg text-gray-600 hover:bg-gray-100 transition">Desfazer pagamento</button>
+                ) : (
+                  <button onClick={() => salvarCobranca('pago')} disabled={salvando || servico + material <= 0} className="bg-green-600 text-white px-4 py-2 rounded-lg text-sm font-bold hover:bg-green-700 transition disabled:opacity-50">✓ Marcar como pago</button>
+                )}
               </div>
             </div>
-          )}
-        </div>
-
-        <div className="flex justify-between items-center px-2">
-          <Link
-            href={`/laudos`}
-            className="bg-white border border-gray-300 text-gray-700 px-4 py-2 rounded-lg text-sm font-medium hover:bg-gray-50 transition shadow-sm"
-          >
-            ← Voltar à Prancheta
-          </Link>
-          <button
-            onClick={() => window.print()}
-            className="bg-gray-900 text-white px-6 py-2 rounded-lg text-sm font-bold hover:bg-gray-800 transition shadow-md print:hidden flex items-center gap-2"
-          >
-            🖨️ Gerar Laudo Técnico
-          </button>
+          </div>
         </div>
       </div>
 
-      {/* ── FOLHA A4 ── */}
-      <div className="max-w-[21cm] mx-auto bg-white p-10 md:p-14 shadow-lg print:shadow-none print:p-0 print:max-w-full">
-
-        {/* CABEÇALHO */}
-        <header className="border-b-2 border-gray-900 pb-6 mb-8">
-          {/* LOGO */}
-          <div className="mb-6">
-            <Image
-              src="/logo_eng_slengman.svg"
-              alt="Slengman Engenharia"
-              width={280}
-              height={70}
-              className="object-contain"
-            />
-          </div>
-
-          <div className="flex justify-between items-end">
-            <div>
-              <h1 className="text-3xl font-black tracking-tight text-gray-900 uppercase">
-                {mostrarFinanceiro ? 'Relatório de Atendimento' : 'Laudo de Vistoria'}
-              </h1>
-              <p className="text-sm font-medium text-gray-500 mt-1">
-                {mostrarFinanceiro
-                  ? 'Documento Técnico e Demonstrativo de Cobrança'
-                  : 'Documento Técnico Oficial'}
-              </p>
-            </div>
-            <div className="text-right">
-              <p className="text-xs text-gray-500">
-                OS #{String(visita.id).padStart(4, '0')} • {formatarData(visita.data_agendada)}
-              </p>
-            </div>
-          </div>
-        </header>
-
-        {/* BLOCO 1: DADOS DO CLIENTE */}
-        <section className="mb-6">
-          <h3 className="text-xs font-bold text-gray-400 uppercase tracking-widest border-b border-gray-200 pb-1 mb-3">
-            1. Identificação do Cliente
-          </h3>
-          <div className="grid grid-cols-2 gap-y-3 gap-x-6 text-sm">
-            <div>
-              <span className="text-gray-500 text-xs block">Razão Social / Nome</span>
-              <span className="font-semibold">{visita.clientes?.nome}</span>
-            </div>
-            <div>
-              <span className="text-gray-500 text-xs block">CNPJ / CPF</span>
-              <span className="font-semibold">{visita.clientes?.documento || 'Não informado'}</span>
-            </div>
-            <div className="col-span-2">
-              <span className="text-gray-500 text-xs block">Endereço da Obra/Matriz</span>
-              <span className="font-semibold">{visita.clientes?.endereco || 'Não informado'}</span>
-            </div>
-          </div>
-        </section>
-
-        {/* BLOCO 2: DETALHES TÉCNICOS */}
-        <section className="mb-6">
-          <h3 className="text-xs font-bold text-gray-400 uppercase tracking-widest border-b border-gray-200 pb-1 mb-3">
-            2. Dados Operacionais
-          </h3>
-          <div className="grid grid-cols-4 gap-y-3 gap-x-6 text-sm bg-gray-50 p-4 rounded-lg print:bg-transparent print:p-0 print:border-none border border-gray-200">
-            <div className="col-span-2">
-              <span className="text-gray-500 text-xs block">Técnico Responsável</span>
-              <span className="font-semibold">{visita.tecnico_nome}</span>
-            </div>
-            <div className="col-span-2">
-              <span className="text-gray-500 text-xs block">CREA / Registro</span>
-              <span className="font-semibold">{visita.tecnico_crea || 'Não informado'}</span>
-            </div>
-            <div>
-              <span className="text-gray-500 text-xs block">Data</span>
-              <span className="font-semibold">{formatarData(visita.iniciado_em)}</span>
-            </div>
-            <div>
-              <span className="text-gray-500 text-xs block">Início</span>
-              <span className="font-semibold">{formatarHora(visita.iniciado_em)}</span>
-            </div>
-            <div>
-              <span className="text-gray-500 text-xs block">Término</span>
-              <span className="font-semibold">{formatarHora(visita.finalizado_em)}</span>
-            </div>
-          </div>
-        </section>
-
-        {/* BLOCO 3: CHECKLIST */}
-        <section className="mb-6">
-          <h3 className="text-xs font-bold text-gray-400 uppercase tracking-widest border-b border-gray-200 pb-1 mb-4">
-            3. Inspeção e Evidências
-          </h3>
-          {itens.length === 0 ? (
-            <p className="text-sm text-gray-500 italic">Nenhum item registrado.</p>
-          ) : (
-            <div className="space-y-4">
-              {itens.map((item, index) => (
-                // FIX: key segura — usa item.id se existir, senão cai para index
-                <div
-                  key={item.id ?? index}
-                  className="break-inside-avoid bg-white border border-gray-200 rounded-lg p-4 print:border-gray-300"
-                >
-                  <div className="flex justify-between items-start mb-2">
-                    <h4 className="font-bold text-gray-900 text-sm">
-                      {index + 1}. {item.titulo}
-                    </h4>
-                    {renderStatus(item.status)}
-                  </div>
-                  {item.obs && (
-                    <div className="text-sm text-gray-700 bg-gray-50 p-2 rounded mt-1 print:bg-transparent print:p-0">
-                      <span className="font-semibold text-xs text-gray-500 uppercase mr-1">Obs:</span>
-                      {item.obs}
-                    </div>
-                  )}
-                  {item.fotos && item.fotos.length > 0 && (
-                    <div className="mt-3 flex gap-2 flex-wrap">
-                      {item.fotos.map((foto, i) => (
-                        // FIX: usar next/image com alt descritivo
-                        <div key={i} className="w-32 h-24 border border-gray-300 rounded overflow-hidden relative">
-                          <Image
-                            src={foto}
-                            alt={`Foto ${i + 1} do item ${item.titulo}`}
-                            fill
-                            className="object-cover"
-                          />
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-
-        {/* BLOCO 4: RESUMO */}
-        <section className="mb-8 break-inside-avoid">
-          <h3 className="text-xs font-bold text-gray-400 uppercase tracking-widest border-b border-gray-200 pb-1 mb-3">
-            4. Conclusão e Parecer
-          </h3>
-          <div className="text-sm text-gray-800 whitespace-pre-wrap leading-relaxed border border-gray-200 p-4 rounded-lg print:border-none print:p-0">
-            {resumo || <span className="text-gray-400 italic">Nenhum resumo foi adicionado.</span>}
-          </div>
-        </section>
-
-        {/* BLOCO FINANCEIRO */}
-        {mostrarFinanceiro && (
-          <section className="mb-10 break-inside-avoid bg-gray-50 border border-gray-200 p-5 rounded-xl print:border-gray-900 print:bg-white print:border-2">
-            <h3 className="text-sm font-bold text-gray-900 uppercase tracking-widest mb-4">
-              5. Acerto Financeiro e Cobrança
-            </h3>
-
-            <div className="flex justify-between items-center border-b border-gray-200 pb-2 mb-2 text-sm">
-              <span className="text-gray-600">Mão de Obra / Serviço Executado</span>
-              <span className="font-medium text-gray-900">
-                R$ {(parseFloat(valorServico) || 0).toFixed(2)}
-              </span>
-            </div>
-            <div className="flex justify-between items-center border-b border-gray-200 pb-2 mb-4 text-sm">
-              <span className="text-gray-600">Peças, Materiais e Deslocamento</span>
-              <span className="font-medium text-gray-900">
-                R$ {(parseFloat(valorMaterial) || 0).toFixed(2)}
-              </span>
-            </div>
-
-            <div className="flex justify-between items-end">
-              <div>
-                <p className="text-xs text-gray-500 uppercase font-bold">Dados para Pagamento</p>
-                <p className="text-sm text-gray-900 mt-1"><strong>PIX:</strong> {chavePix}</p>
-                <p className="text-sm text-gray-900"><strong>Condição:</strong> {condicaoPgto}</p>
-              </div>
-              <div className="text-right">
-                <p className="text-xs text-gray-500 uppercase font-bold mb-1">Total a Pagar</p>
-                <p className="text-2xl font-black text-gray-900">{calcularTotal()}</p>
-              </div>
-            </div>
-          </section>
-        )}
-
-        {/* RODAPÉ */}
-        <footer className="mt-16 pt-8 border-t border-gray-200 break-inside-avoid">
-          <div className="grid grid-cols-2 gap-16 text-center">
-            <div>
-              <div className="border-b border-gray-900 w-full mb-2"></div>
-              <p className="text-sm font-bold text-gray-900">{visita.tecnico_nome}</p>
-              <p className="text-xs text-gray-500">Responsável Técnico</p>
-            </div>
-            <div>
-              <div className="border-b border-gray-900 w-full mb-2"></div>
-              <p className="text-sm font-bold text-gray-900">
-                {visita.clientes?.nome || 'Cliente / Responsável'}
-              </p>
-              <p className="text-xs text-gray-500">De acordo / Aceite do Serviço</p>
-            </div>
-          </div>
-        </footer>
-
-      </div>
+      <LaudoDocumento
+        visita={v}
+        empresa={empresa}
+        meta={meta}
+        cobranca={meta.incluirValores ? { servico, material, pago: pagamento === 'pago', pix, condicao: cond } : null}
+      />
     </div>
   )
 }

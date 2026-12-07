@@ -4,7 +4,9 @@
 import { useState, useEffect } from 'react'
 import Link from 'next/link'
 import { supabase } from '@/lib/supabase'
-import { toast, Toaster } from 'sonner'
+import { toast } from 'sonner'
+import AppHeader from '@/components/AppHeader'
+import { codigoOS, hojeISO } from '@/lib/format'
 
 export default function VisitasListaPage() {
   const [visitas, setVisitas] = useState<any[]>([])
@@ -34,10 +36,10 @@ export default function VisitasListaPage() {
   }, [])
 
   // ─── LÓGICA DE FILTRAGEM INTELIGENTE ───
-  const hojeStr = new Date().toISOString().split('T')[0]
+  const hojeStr = hojeISO()
   const dataDaqui7Dias = new Date()
   dataDaqui7Dias.setDate(dataDaqui7Dias.getDate() + 7)
-  const seteDiasStr = dataDaqui7Dias.toISOString().split('T')[0]
+  const seteDiasStr = `${dataDaqui7Dias.getFullYear()}-${String(dataDaqui7Dias.getMonth() + 1).padStart(2, '0')}-${String(dataDaqui7Dias.getDate()).padStart(2, '0')}`
 
   const visitasFiltradas = visitas.filter(v => {
     // 1. Filtro de Status
@@ -54,12 +56,12 @@ export default function VisitasListaPage() {
 
   // ─── AGRUPAMENTO POR DATA (A Mágica do Visual) ───
   // Transforma um array [v1, v2, v3] em um objeto { '2026-04-28': [v1, v2], '2026-04-29': [v3] }
-  const visitasAgrupadas = visitasFiltradas.reduce((acc, visita) => {
+  const visitasAgrupadas = visitasFiltradas.reduce<Record<string, any[]>>((acc, visita) => {
     const data = visita.data_agendada;
     if (!acc[data]) acc[data] = [];
     acc[data].push(visita);
     return acc;
-  }, {} as Record<string, any[]>)
+  }, {})
 
   // Função para deixar a data amigável (Ex: "Hoje, 28/04" ou "30/04/2026")
   const formatarDataCabecalho = (dataISO: string) => {
@@ -67,32 +69,20 @@ export default function VisitasListaPage() {
     return dataISO.split('-').reverse().join('/')
   }
 
+  const STATUS_LABEL: Record<string, string> = {
+    agendada: 'Agendada', em_andamento: 'Em andamento', pausada: 'Pausada', concluida: 'Concluída',
+  }
+
   const statusStyle: Record<string, string> = {
     agendada: 'bg-blue-50 text-blue-700 border-blue-200',
     em_andamento: 'bg-purple-50 text-purple-700 border-purple-200',
+    pausada: 'bg-amber-50 text-amber-700 border-amber-200',
     concluida: 'bg-green-50 text-green-700 border-green-200',
   }
 
   return (
     <div className="min-h-screen bg-gray-50 pb-20">
-      <Toaster position="top-right" richColors />
-      
-      {/* ── Navbar ── */}
-      <header className="bg-white border-b border-gray-200 sticky top-0 z-10">
-        <div className="max-w-5xl mx-auto px-4 h-14 flex items-center justify-between">
-          <div className="flex items-center gap-6">
-            <span className="text-base font-semibold text-gray-900">LaudoTech</span>
-            <nav className="hidden md:flex items-center gap-1">
-              {['Dashboard', 'Visitas', 'Laudos', 'Clientes'].map(item => (
-                <Link key={item} href={`/${item.toLowerCase()}`} className={`px-3 py-1.5 rounded-lg text-sm transition ${item === 'Visitas' ? 'bg-gray-100 text-gray-900 font-medium' : 'text-gray-500 hover:text-gray-900 hover:bg-gray-50'}`}>
-                  {item}
-                </Link>
-              ))}
-            </nav>
-          </div>
-          <Link href="/visitas/nova" className="bg-gray-900 text-white text-sm px-4 py-1.5 rounded-lg hover:bg-gray-800 transition font-medium">+ Nova Visita</Link>
-        </div>
-      </header>
+      <AppHeader acao={<Link href="/visitas/nova" className="bg-gray-900 text-white text-sm px-4 py-1.5 rounded-lg hover:bg-gray-800 transition font-medium">+ Nova Visita</Link>} />
 
       <main className="max-w-5xl mx-auto px-4 py-8 space-y-6">
         <div>
@@ -120,7 +110,7 @@ export default function VisitasListaPage() {
           {/* Filtro de Status (Tabs tradicionais) */}
           <div className="flex items-center gap-2 md:border-l border-gray-200 md:pl-4">
              <span className="text-xs font-medium text-gray-500 uppercase tracking-wide mr-2">Status:</span>
-            {[{ id: 'todas', label: 'Todos' }, { id: 'agendada', label: 'Agendadas' }, { id: 'concluida', label: 'Concluídas' }].map(tab => (
+            {[{ id: 'todas', label: 'Todos' }, { id: 'agendada', label: 'Agendadas' }, { id: 'em_andamento', label: 'Em andamento' }, { id: 'concluida', label: 'Concluídas' }].map(tab => (
               <button
                 key={tab.id}
                 onClick={() => setFiltroStatus(tab.id)}
@@ -155,15 +145,15 @@ export default function VisitasListaPage() {
                       <div>
                         <div className="flex items-center gap-3 mb-1">
                           <span className={`text-[10px] uppercase tracking-wider px-2 py-0.5 rounded-md font-medium border ${statusStyle[v.status] || 'bg-gray-100 text-gray-600 border-gray-200'}`}>
-                            {v.status.replace('_', ' ')}
+                            {STATUS_LABEL[v.status] || v.status}
                           </span>
-                          <span className="text-xs font-medium text-gray-500">OS #{String(v.id).padStart(4, '0')}</span>
+                          <span className="text-xs font-medium text-gray-500">{codigoOS(v.id)}</span>
                         </div>
                         <p className="text-sm font-semibold text-gray-900">{v.clientes?.nome || 'Cliente Desconhecido'}</p>
                         <p className="text-xs text-gray-500 mt-1">Técnico: {v.tecnico_nome} · {v.modalidade}</p>
                       </div>
                       <Link href={`/visitas/${v.id}`} className="text-sm font-medium text-gray-700 bg-white border border-gray-200 hover:border-gray-400 px-4 py-2 rounded-lg transition shadow-sm">
-                        Abrir Missão
+                        Abrir
                       </Link>
                     </div>
                   ))}

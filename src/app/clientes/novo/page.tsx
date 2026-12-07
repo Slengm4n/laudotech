@@ -5,7 +5,7 @@ import { useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
-import { toast, Toaster } from 'sonner'
+import { toast } from 'sonner'
 
 // ─── MÁSCARAS E FORMATAÇÃO ───
 const formatarCPF = (v: string) => v.replace(/\D/g, '').replace(/(\d{3})(\d)/, '$1.$2').replace(/(\d{3})(\d)/, '$1.$2').replace(/(\d{3})(\d{1,2})$/, '$1-$2').slice(0, 14)
@@ -121,7 +121,6 @@ export default function NovoClientePage() {
 
   return (
     <div className="min-h-screen bg-gray-50 pb-20">
-      <Toaster position="top-right" richColors />
 
       <header className="bg-white border-b border-gray-200 sticky top-0 z-10">
         <div className="max-w-3xl mx-auto px-4 h-14 flex items-center gap-4">

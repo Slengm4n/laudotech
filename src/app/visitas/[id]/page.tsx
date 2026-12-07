@@ -3,9 +3,13 @@
 
 import { useState, useEffect, use, useRef, useCallback } from 'react'
 import Link from 'next/link'
-import { supabase } from '@/lib/supabase/index'
-import { Toaster, toast } from 'sonner'
+import { supabase } from '@/lib/supabase'
+import { toast } from 'sonner'
 import { useRouter } from 'next/navigation'
+import { comprimirImagem } from '@/lib/imagem'
+import { codigoOS, codigoOrcamento } from '@/lib/format'
+import { gerarParecerVistoria } from '@/app/actions/ia'
+import { MODELOS_LAUDO, modeloPorId, type LaudoMeta } from '@/lib/laudo'
 
 // ─── Tipos ──────────────────────────────────────────────────
 type StatusItem = 'ok' | 'alerta' | 'falha' | null
@@ -19,12 +23,25 @@ interface ItemChecklist {
   fotos: string[]
 }
 
+interface VisitaPrancheta {
+  id: string
+  status: StatusVisita
+  cliente_id?: string
+  iniciado_em?: string | null
+  finalizado_em?: string | null
+  dados_vistoria?: Partial<DadosVistoria> | null
+  clientes?: { nome?: string; endereco?: string; telefone?: string; contato_nome?: string } | null
+  orcamentos?: { id: string; titulo?: string } | null
+  [campo: string]: unknown
+}
+
 interface DadosVistoria {
   itens: ItemChecklist[]
   resumo: string
   fotosGerais: string[]
   tempo_acumulado: number
   ultimo_play: string | null
+  laudo?: LaudoMeta // dados formais do laudo (editados na tela do laudo) — precisam ser preservados
 }
 
 // ─── Helpers ────────────────────────────────────────────────
@@ -38,15 +55,6 @@ function formatarCronometro(totalSeg: number) {
 function formatarHora(iso?: string) {
   if (!iso) return '--:--'
   return new Date(iso).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
-}
-
-function fileParaBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(reader.result as string)
-    reader.onerror = reject
-    reader.readAsDataURL(file)
-  })
 }
 
 function segundosDesdePlay(ultimoPlay: string | null): number {
@@ -76,9 +84,10 @@ export default function DetalhesVisitaPage({ params }: { params: Promise<{ id: s
   const [carregando, setCarregando]   = useState(true)
   const [processando, setProcessando] = useState(false)
   const [salvando, setSalvando]       = useState(false)
-  const [visita, setVisita]           = useState<any>(null)
+  const [visita, setVisita]           = useState<VisitaPrancheta | null>(null)
   const [aba, setAba]                 = useState<'checklist' | 'fotos' | 'resumo'>('checklist')
   const [novoItem, setNovoItem]       = useState('')
+  const [gerandoIA, setGerandoIA]     = useState(false)
 
   const [itens, setItens]             = useState<ItemChecklist[]>([])
   const [fotosGerais, setFotosGerais] = useState<string[]>([])
@@ -89,8 +98,10 @@ export default function DetalhesVisitaPage({ params }: { params: Promise<{ id: s
   const statusRef     = useRef<StatusVisita>('agendada')
   const [displaySeg, setDisplaySeg] = useState(0)
 
-  const dadosRef = useRef<{ itens: ItemChecklist[]; resumo: string; fotosGerais: string[] }>({
-    itens: [], resumo: '', fotosGerais: [],
+  const [laudoMeta, setLaudoMeta] = useState<LaudoMeta>({})
+
+  const dadosRef = useRef<{ itens: ItemChecklist[]; resumo: string; fotosGerais: string[]; laudo: LaudoMeta }>({
+    itens: [], resumo: '', fotosGerais: [], laudo: {},
   })
 
   // ─── 1. Carregar visita ──────────────────────────────────
@@ -99,7 +110,7 @@ export default function DetalhesVisitaPage({ params }: { params: Promise<{ id: s
       try {
         const { data, error } = await supabase
           .from('visitas')
-          .select('*, clientes(nome, endereco, telefone, contato_nome)')
+          .select('*, clientes(nome, endereco, telefone, contato_nome), orcamentos(id, titulo)')
           .eq('id', id)
           .single()
 
@@ -113,14 +124,16 @@ export default function DetalhesVisitaPage({ params }: { params: Promise<{ id: s
         const fotosCarregadas = dv.fotosGerais       ?? []
         const tempoCarregado  = dv.tempo_acumulado   ?? 0
         const playCarregado   = dv.ultimo_play        ?? null
+        const laudoCarregado  = dv.laudo              ?? {}
 
         setItens(itensCarregados)
         setResumo(resumoCarregado)
         setFotosGerais(fotosCarregadas)
+        setLaudoMeta(laudoCarregado)
 
         tempoAcumRef.current  = tempoCarregado
         ultimoPlayRef.current = playCarregado
-        dadosRef.current      = { itens: itensCarregados, resumo: resumoCarregado, fotosGerais: fotosCarregadas }
+        dadosRef.current      = { itens: itensCarregados, resumo: resumoCarregado, fotosGerais: fotosCarregadas, laudo: laudoCarregado }
 
         setDisplaySeg(tempoCarregado + segundosDesdePlay(playCarregado))
       } catch {
@@ -146,14 +159,14 @@ export default function DetalhesVisitaPage({ params }: { params: Promise<{ id: s
   // ─── 3. Autosave a cada 30s ──────────────────────────────
   useEffect(() => {
     const autosave = setInterval(async () => {
-      if (!visita?.id || statusRef.current === 'agendada') return
+      if (!visita?.id || statusRef.current === 'agendada' || statusRef.current === 'concluida') return
       try {
         const payload: DadosVistoria = {
           ...dadosRef.current,
           tempo_acumulado: tempoAcumRef.current + segundosDesdePlay(ultimoPlayRef.current),
           ultimo_play: ultimoPlayRef.current,
         }
-        await supabase.from('visitas').update({ dados_vistoria: payload }).eq('id', visita.id)
+        await supabase.from('visitas').update({ dados_vistoria: payload }).eq('id', id)
         toast.info('Rascunho salvo automaticamente', { duration: 1500 })
       } catch {
         // silencia
@@ -162,7 +175,7 @@ export default function DetalhesVisitaPage({ params }: { params: Promise<{ id: s
     return () => clearInterval(autosave)
   }, [visita?.id])
 
-  useEffect(() => { dadosRef.current = { itens, resumo, fotosGerais } }, [itens, resumo, fotosGerais])
+  useEffect(() => { dadosRef.current = { itens, resumo, fotosGerais, laudo: laudoMeta } }, [itens, resumo, fotosGerais, laudoMeta])
 
   // ─── 4. Mudança de status ────────────────────────────────
   const mudarStatus = useCallback(async (novoStatus: StatusVisita) => {
@@ -185,15 +198,16 @@ export default function DetalhesVisitaPage({ params }: { params: Promise<{ id: s
       ultimo_play: novoUltimoPlay,
     }
 
-    const atualizacoes: Record<string, any> = {
+    const atualizacoes: Record<string, unknown> = {
       status: novoStatus,
       dados_vistoria: dadosVistoria,
     }
-    if (novoStatus === 'em_andamento' && !visita.iniciado_em) atualizacoes.iniciado_em = agora
+    if (novoStatus === 'em_andamento' && !visita?.iniciado_em) atualizacoes.iniciado_em = agora
     if (novoStatus === 'concluida') atualizacoes.finalizado_em = agora
+    if (statusRef.current === 'concluida' && novoStatus !== 'concluida') atualizacoes.finalizado_em = null
 
     try {
-      const { error } = await supabase.from('visitas').update(atualizacoes).eq('id', visita.id)
+      const { error } = await supabase.from('visitas').update(atualizacoes).eq('id', id)
       if (error) throw error
 
       tempoAcumRef.current  = novoTempoAcum
@@ -201,14 +215,15 @@ export default function DetalhesVisitaPage({ params }: { params: Promise<{ id: s
       statusRef.current     = novoStatus
 
       setDisplaySeg(novoTempoAcum + segundosDesdePlay(novoUltimoPlay))
-      setVisita((v: any) => ({ ...v, ...atualizacoes }))
+      setVisita(v => (v ? { ...v, ...atualizacoes } : v))
 
       const msgs: Record<string, string> = {
         em_andamento: 'Vistoria rodando! ⏱️',
         pausada:      'Pausada. Tempo salvo com segurança.',
         concluida:    'Vistoria finalizada com sucesso! ✅',
+        pausada_reaberta: 'Vistoria reaberta para edição.',
       }
-      toast.success(msgs[novoStatus])
+      toast.success(statusRef.current === 'pausada' && atualizacoes.finalizado_em === null ? msgs.pausada_reaberta : msgs[novoStatus])
     } catch {
       toast.error('Erro ao atualizar status. Tente novamente.')
     } finally {
@@ -225,7 +240,7 @@ export default function DetalhesVisitaPage({ params }: { params: Promise<{ id: s
         tempo_acumulado: tempoAcumRef.current + segundosDesdePlay(ultimoPlayRef.current),
         ultimo_play: ultimoPlayRef.current,
       }
-      const { error } = await supabase.from('visitas').update({ dados_vistoria: payload }).eq('id', visita.id)
+      const { error } = await supabase.from('visitas').update({ dados_vistoria: payload }).eq('id', id)
       if (error) throw error
       toast.success('Anotações salvas! 💾')
     } catch {
@@ -233,7 +248,7 @@ export default function DetalhesVisitaPage({ params }: { params: Promise<{ id: s
     } finally {
       setSalvando(false)
     }
-  }, [visita?.id])
+  }, [visita])
 
   // ─── Checklist ───────────────────────────────────────────
   function adicionarItem(e: React.FormEvent) {
@@ -243,7 +258,7 @@ export default function DetalhesVisitaPage({ params }: { params: Promise<{ id: s
     setNovoItem('')
   }
 
-  function atualizarItem(itemId: string, campo: keyof ItemChecklist, valor: any) {
+  function atualizarItem(itemId: string, campo: keyof ItemChecklist, valor: ItemChecklist[keyof ItemChecklist]) {
     setItens(prev => prev.map(i => i.id === itemId ? { ...i, [campo]: valor } : i))
   }
 
@@ -254,10 +269,13 @@ export default function DetalhesVisitaPage({ params }: { params: Promise<{ id: s
   async function addFotoItem(itemId: string, e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]
     if (!file) return
-    const b64 = await fileParaBase64(file)
-    const item = itens.find(i => i.id === itemId)
-    if (item) atualizarItem(itemId, 'fotos', [...(item.fotos ?? []), b64])
     e.target.value = ''
+    try {
+      const b64 = await comprimirImagem(file)
+      setItens(prev => prev.map(i => i.id === itemId ? { ...i, fotos: [...(i.fotos ?? []), b64] } : i))
+    } catch {
+      toast.error('Não foi possível ler a imagem.')
+    }
   }
 
   function removerFotoItem(itemId: string, idx: number) {
@@ -268,9 +286,54 @@ export default function DetalhesVisitaPage({ params }: { params: Promise<{ id: s
   async function addFotoGeral(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]
     if (!file) return
-    const b64 = await fileParaBase64(file)
-    setFotosGerais(prev => [...prev, b64])
     e.target.value = ''
+    try {
+      const b64 = await comprimirImagem(file)
+      setFotosGerais(prev => [...prev, b64])
+    } catch {
+      toast.error('Não foi possível ler a imagem.')
+    }
+  }
+
+  // ─── Tipo de laudo e checklist-modelo ───
+  async function escolherTipo(tipo: string) {
+    const novo = { ...laudoMeta, tipo }
+    setLaudoMeta(novo)
+    dadosRef.current = { ...dadosRef.current, laudo: novo }
+    const payload: DadosVistoria = {
+      ...dadosRef.current,
+      tempo_acumulado: tempoAcumRef.current + segundosDesdePlay(ultimoPlayRef.current),
+      ultimo_play: ultimoPlayRef.current,
+    }
+    const { error } = await supabase.from('visitas').update({ dados_vistoria: payload }).eq('id', id)
+    if (error) toast.error('Não foi possível salvar o tipo de laudo.')
+  }
+
+  function carregarModelo() {
+    const modelo = modeloPorId(laudoMeta.tipo)
+    if (!modelo || modelo.itens.length === 0) return
+    const existentes = new Set(itens.map(i => i.titulo.trim().toLowerCase()))
+    const novos = modelo.itens
+      .filter(t => !existentes.has(t.toLowerCase()))
+      .map(titulo => ({ id: crypto.randomUUID(), titulo, status: null, obs: '', fotos: [] }))
+    if (novos.length === 0) { toast.info('Todos os itens do modelo já estão no checklist.'); return }
+    setItens(prev => [...prev, ...novos])
+    toast.success(`${novos.length} itens do modelo adicionados. Remova os que não se aplicam.`)
+  }
+
+  async function gerarParecerIA() {
+    if (resumo.trim() && !confirm('Substituir o texto atual do resumo pelo parecer gerado pela IA?')) return
+    setGerandoIA(true)
+    const r = await gerarParecerVistoria({
+      cliente: visita?.clientes?.nome,
+      itens: itens.map(i => ({ titulo: i.titulo, status: i.status, obs: i.obs })),
+      anotacoes: resumo,
+      tipoLaudo: modeloPorId(laudoMeta.tipo)?.titulo,
+    })
+    setGerandoIA(false)
+    if (!r.ok) { toast.error(r.erro); return }
+    setResumo(r.texto)
+    toast.success('Parecer gerado! Revise antes de finalizar.')
   }
 
   const totalOk     = itens.filter(i => i.status === 'ok').length
@@ -293,16 +356,16 @@ export default function DetalhesVisitaPage({ params }: { params: Promise<{ id: s
 
   return (
     <div className="min-h-screen bg-gray-50 pb-24">
-      <Toaster position="top-right" richColors />
 
       {/* ── Navbar ── */}
       <header className="bg-white border-b border-gray-200 sticky top-0 z-10">
         <div className="max-w-3xl mx-auto px-4 h-14 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <Link href="/dashboard" className="text-gray-400 hover:text-gray-900 text-sm transition">← Voltar</Link>
-            <span className="text-sm font-semibold text-gray-900 truncate max-w-[180px]">
-              {visita.clientes?.nome}
-            </span>
+            <Link href="/visitas" className="text-gray-400 hover:text-gray-900 text-sm transition">← Voltar</Link>
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-gray-900 truncate max-w-[200px]">{visita.clientes?.nome}</p>
+              <p className="text-[10px] text-gray-400 font-mono">{codigoOS(visita.id)}</p>
+            </div>
           </div>
           <span className={`text-[10px] uppercase tracking-wider px-2.5 py-1 rounded-md font-bold border ${STATUS_CORES[status]}`}>
             {STATUS_LABEL[status]}
@@ -311,6 +374,37 @@ export default function DetalhesVisitaPage({ params }: { params: Promise<{ id: s
       </header>
 
       <main className="max-w-3xl mx-auto px-4 py-6 space-y-5">
+
+        {/* ── Cliente / local ── */}
+        <div className="bg-white border border-gray-200 rounded-xl p-4 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="min-w-0 text-sm">
+            <p className="text-gray-700 truncate">📍 {visita.clientes?.endereco || 'Endereço não cadastrado'}</p>
+            {(visita.clientes?.contato_nome || visita.clientes?.telefone) && (
+              <p className="text-xs text-gray-500 mt-1">
+                👤 {visita.clientes?.contato_nome || 'Contato'} {visita.clientes?.telefone && <>· {visita.clientes.telefone}</>}
+              </p>
+            )}
+            {visita.orcamentos && (
+              <Link href={`/orcamentos/${visita.orcamentos.id}`} className="text-xs text-blue-600 hover:underline mt-1 inline-block">
+                📄 {codigoOrcamento(visita.orcamentos.id)} · {visita.orcamentos.titulo}
+              </Link>
+            )}
+          </div>
+          <div className="flex gap-2 shrink-0">
+            {visita.clientes?.endereco && (
+              <a href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(visita.clientes.endereco)}`} target="_blank" rel="noreferrer"
+                 className="text-xs font-medium text-gray-700 bg-gray-50 border border-gray-200 hover:border-gray-400 px-3 py-2 rounded-lg transition">
+                🗺️ Rota
+              </a>
+            )}
+            {visita.clientes?.telefone && (
+              <a href={`https://wa.me/55${visita.clientes.telefone.replace(/\D/g, '')}`} target="_blank" rel="noreferrer"
+                 className="text-xs font-medium text-green-700 bg-green-50 border border-green-200 hover:bg-green-100 px-3 py-2 rounded-lg transition">
+                WhatsApp
+              </a>
+            )}
+          </div>
+        </div>
 
         {/* ── Painel de controle ── */}
         <div className="bg-white border border-gray-200 rounded-xl overflow-hidden shadow-sm">
@@ -331,7 +425,7 @@ export default function DetalhesVisitaPage({ params }: { params: Promise<{ id: s
                 <div className="flex items-center justify-between bg-gray-50 rounded-xl p-4 border border-gray-100">
                   <div className="text-center flex-1 border-r border-gray-200 pr-4">
                     <p className="text-[10px] text-gray-400 uppercase font-medium mb-1">Início</p>
-                    <p className="text-base font-mono font-semibold text-gray-800">{formatarHora(visita.iniciado_em)}</p>
+                    <p className="text-base font-mono font-semibold text-gray-800">{formatarHora(visita.iniciado_em ?? undefined)}</p>
                   </div>
                   <div className="text-center flex-1 px-4">
                     <p className="text-[10px] text-gray-500 uppercase font-medium tracking-wide mb-1">Tempo total</p>
@@ -344,7 +438,7 @@ export default function DetalhesVisitaPage({ params }: { params: Promise<{ id: s
                   </div>
                   <div className="text-center flex-1 border-l border-gray-200 pl-4">
                     <p className="text-[10px] text-gray-400 uppercase font-medium mb-1">Fim</p>
-                    <p className="text-base font-mono font-semibold text-gray-800">{formatarHora(visita.finalizado_em)}</p>
+                    <p className="text-base font-mono font-semibold text-gray-800">{formatarHora(visita.finalizado_em ?? undefined)}</p>
                   </div>
                 </div>
 
@@ -379,19 +473,27 @@ export default function DetalhesVisitaPage({ params }: { params: Promise<{ id: s
                   </div>
                 )}
 
-                {/* FIX: rota corrigida de /laudos/novo?visita=X para /visitas/[id]/laudo */}
                 {concluida && (
-                  <div className="bg-green-50 border border-green-200 rounded-xl p-4 flex items-center justify-between">
+                  <div className="bg-green-50 border border-green-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div>
                       <p className="text-sm font-semibold text-green-800">Vistoria concluída!</p>
-                      <p className="text-xs text-green-600 mt-0.5">Agora você pode gerar o laudo técnico.</p>
+                      <p className="text-xs text-green-600 mt-0.5">Gere o laudo ou o RAT com cobrança para o cliente.</p>
                     </div>
-                    <Link
-                      href={`/visitas/${visita.id}/laudo`}
-                      className="bg-green-700 text-white text-sm px-4 py-2 rounded-lg hover:bg-green-800 transition font-medium whitespace-nowrap"
-                    >
-                      Gerar laudo →
-                    </Link>
+                    <div className="flex gap-2 shrink-0">
+                      <button
+                        onClick={() => { if (confirm('Reabrir a vistoria para editar? O laudo só fica disponível de novo ao finalizar.')) mudarStatus('pausada') }}
+                        disabled={processando}
+                        className="text-sm px-3 py-2 rounded-lg text-green-800 hover:bg-green-100 transition font-medium"
+                      >
+                        Reabrir
+                      </button>
+                      <Link
+                        href={`/laudos/${visita.id}`}
+                        className="bg-green-700 text-white text-sm px-4 py-2 rounded-lg hover:bg-green-800 transition font-medium whitespace-nowrap"
+                      >
+                        Gerar laudo →
+                      </Link>
+                    </div>
                   </div>
                 )}
               </>
@@ -428,6 +530,26 @@ export default function DetalhesVisitaPage({ params }: { params: Promise<{ id: s
               {/* ── ABA: CHECKLIST ── */}
               {aba === 'checklist' && (
                 <div className="space-y-5">
+                  <div className="flex flex-col sm:flex-row gap-2 sm:items-end bg-gray-50 border border-gray-100 rounded-xl p-3">
+                    <div className="flex-1">
+                      <label className="text-[10px] font-bold text-gray-500 uppercase tracking-wide block mb-1">Tipo de laudo</label>
+                      <select
+                        value={laudoMeta.tipo ?? ''}
+                        disabled={concluida}
+                        onChange={e => escolherTipo(e.target.value)}
+                        className="w-full bg-white border border-gray-200 rounded-lg px-3 py-2 text-sm outline-none focus:border-gray-900"
+                      >
+                        <option value="" disabled>Escolha o tipo...</option>
+                        {MODELOS_LAUDO.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}
+                      </select>
+                    </div>
+                    {!concluida && (modeloPorId(laudoMeta.tipo)?.itens.length ?? 0) > 0 && (
+                      <button type="button" onClick={carregarModelo} className="bg-white border border-gray-300 text-gray-800 text-sm font-semibold px-4 py-2 rounded-lg hover:border-gray-500 transition whitespace-nowrap">
+                        📋 Carregar checklist do modelo
+                      </button>
+                    )}
+                  </div>
+
                   {itens.length > 0 && (
                     <div className="grid grid-cols-3 gap-2 text-center text-xs">
                       <div className="bg-green-50 border border-green-200 rounded-lg py-2">
@@ -467,7 +589,7 @@ export default function DetalhesVisitaPage({ params }: { params: Promise<{ id: s
                   {itens.length === 0 ? (
                     <div className="text-center py-12 text-gray-400">
                       <span className="text-4xl block mb-3">📋</span>
-                      <p className="text-sm">Adicione os itens a serem avaliados.</p>
+                      <p className="text-sm">{laudoMeta.tipo ? 'Carregue o checklist do modelo ou adicione itens manualmente.' : 'Escolha o tipo de laudo para usar um checklist pronto, ou adicione itens manualmente.'}</p>
                     </div>
                   ) : (
                     <div className="space-y-3">
@@ -582,7 +704,18 @@ export default function DetalhesVisitaPage({ params }: { params: Promise<{ id: s
               {/* ── ABA: RESUMO ── */}
               {aba === 'resumo' && (
                 <div className="space-y-4">
-                  <p className="text-sm text-gray-500">Conclusões gerais que aparecerão no laudo final.</p>
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <p className="text-sm text-gray-500">Conclusões gerais que aparecerão no laudo final.</p>
+                    {!concluida && (
+                      <button
+                        onClick={gerarParecerIA}
+                        disabled={gerandoIA}
+                        className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold px-4 py-2 rounded-lg transition disabled:opacity-60 shrink-0"
+                      >
+                        {gerandoIA ? '🧠 Redigindo parecer...' : '✨ Gerar parecer com IA'}
+                      </button>
+                    )}
+                  </div>
 
                   {itens.length > 0 && (
                     <div className="bg-gray-50 rounded-xl p-4 border border-gray-100 space-y-2">
@@ -608,7 +741,7 @@ export default function DetalhesVisitaPage({ params }: { params: Promise<{ id: s
 
                   <textarea
                     rows={8}
-                    placeholder="Ex: O local apresenta boas condições gerais, porém foram identificadas falhas no painel elétrico..."
+                    placeholder="Escreva suas conclusões, ou anote tópicos soltos e clique em “Gerar parecer com IA” para a IA redigir o texto técnico a partir do checklist."
                     className="w-full bg-white border border-gray-200 rounded-xl px-4 py-3 text-sm outline-none focus:border-gray-900 transition resize-none"
                     value={resumo}
                     disabled={concluida}
